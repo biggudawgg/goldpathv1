@@ -3,6 +3,7 @@ import type { BmtcFeed } from './bmtc.ts'
 import { CITY_LAT, CITY_LON, haversineM, type RoadGraph, type SegmentPrediction } from './graph.ts'
 
 const OPEN_METEO_URL = 'https://api.open-meteo.com/v1/forecast'
+const MET_NO_URL = 'https://api.met.no/weatherapi/locationforecast/2.0/complete'
 const WEATHER_TTL_MS = 10 * 60_000
 
 export interface WeatherCurrent {
@@ -128,6 +129,82 @@ function mockWeather(now = new Date()): { current: WeatherCurrent; forecast: Wea
   }
 }
 
+/** Open-Meteo: free, no key. Rate-limited per IP, so on shared cloud IPs (Render) it can answer 429. */
+async function fetchOpenMeteo(): Promise<{ current: WeatherCurrent; forecast: WeatherForecast }> {
+  const url = new URL(OPEN_METEO_URL)
+  url.searchParams.set('latitude', String(CITY_LAT))
+  url.searchParams.set('longitude', String(CITY_LON))
+  url.searchParams.set('current', 'precipitation,rain,temperature_2m')
+  url.searchParams.set('hourly', 'precipitation,precipitation_probability,temperature_2m')
+  url.searchParams.set('forecast_hours', '12')
+  url.searchParams.set('timezone', 'UTC')
+
+  const res = await fetch(url, { signal: AbortSignal.timeout(8000) })
+  if (!res.ok) throw new Error(`Open-Meteo HTTP ${res.status}`)
+  const payload = (await res.json()) as {
+    current: { time: string; precipitation: number; interval?: number; temperature_2m?: number | null }
+    hourly: {
+      time: string[]
+      precipitation: (number | null)[]
+      precipitation_probability: (number | null)[]
+      temperature_2m: (number | null)[]
+    }
+  }
+
+  const interval = payload.current.interval || 900
+  const current: WeatherCurrent = {
+    timestamp: utcIso(payload.current.time),
+    rain_mm_h: Number(((payload.current.precipitation ?? 0) * 3600) / interval),
+    temperature_c: payload.current.temperature_2m ?? null,
+    source: 'open-meteo',
+  }
+  const hours: WeatherForecast['hours'] = []
+  for (let i = 0; i < payload.hourly.time.length; i++) {
+    const p = payload.hourly.precipitation[i]
+    if (p == null) continue
+    hours.push({
+      timestamp: utcIso(payload.hourly.time[i]),
+      rain_mm_h: Number(p),
+      precip_probability: payload.hourly.precipitation_probability[i] ?? null,
+      temperature_c: payload.hourly.temperature_2m[i] ?? null,
+    })
+  }
+  const forecast: WeatherForecast = {
+    source: 'open-meteo',
+    fetched_at: new Date().toISOString(),
+    hours,
+  }
+  return { current, forecast }
+}
+
+/** MET Norway (the forecast behind yr.no): free, no key, wants an identifying User-Agent. In the tropics it gives
+ *  no rain probability, so that stays null. Used when Open-Meteo refuses. */
+async function fetchMetNo(): Promise<{ current: WeatherCurrent; forecast: WeatherForecast }> {
+  const res = await fetch(`${MET_NO_URL}?lat=${CITY_LAT}&lon=${CITY_LON}`, {
+    headers: { 'User-Agent': 'goldenpath-demo/1.0' },
+    signal: AbortSignal.timeout(8000),
+  })
+  if (!res.ok) throw new Error(`MET Norway HTTP ${res.status}`)
+  const payload = (await res.json()) as {
+    properties: { timeseries: {
+      time: string
+      data: { instant: { details: { air_temperature?: number } }; next_1_hours?: { details: { precipitation_amount?: number; probability_of_precipitation?: number } } }
+    }[] }
+  }
+  const hours = payload.properties.timeseries.filter((t) => t.data.next_1_hours).slice(0, 12).map((t) => ({
+    timestamp: new Date(t.time).toISOString(),
+    rain_mm_h: t.data.next_1_hours!.details.precipitation_amount ?? 0,
+    precip_probability: t.data.next_1_hours!.details.probability_of_precipitation ?? null,
+    temperature_c: t.data.instant.details.air_temperature ?? null,
+  }))
+  if (!hours.length) throw new Error('MET Norway returned no hourly data')
+  const now = hours[0]
+  return {
+    current: { timestamp: now.timestamp, rain_mm_h: now.rain_mm_h, temperature_c: now.temperature_c, source: 'met.no' },
+    forecast: { source: 'met.no', fetched_at: new Date().toISOString(), hours },
+  }
+}
+
 export class WeatherStore {
   private current: WeatherCurrent
   private forecast: WeatherForecast
@@ -170,7 +247,7 @@ export class WeatherStore {
       last_attempt: this.lastAttemptIso,
       last_error: this.lastError,
       records_last_run: 1 + this.forecast.hours.length,
-      mode: this.current.source === 'open-meteo' ? 'live' : 'mock',
+      mode: this.current.source === 'mock' ? 'mock' : 'live',
       fresh,
     }
   }
@@ -188,59 +265,24 @@ export class WeatherStore {
 
   private async refresh(): Promise<void> {
     this.lastAttemptIso = new Date().toISOString()
-    try {
-      const url = new URL(OPEN_METEO_URL)
-      url.searchParams.set('latitude', String(CITY_LAT))
-      url.searchParams.set('longitude', String(CITY_LON))
-      url.searchParams.set('current', 'precipitation,rain,temperature_2m')
-      url.searchParams.set('hourly', 'precipitation,precipitation_probability,temperature_2m')
-      url.searchParams.set('forecast_hours', '12')
-      url.searchParams.set('timezone', 'UTC')
-
-      const res = await fetch(url, { signal: AbortSignal.timeout(8000) })
-      if (!res.ok) throw new Error(`Open-Meteo HTTP ${res.status}`)
-      const payload = (await res.json()) as {
-        current: { time: string; precipitation: number; interval?: number; temperature_2m?: number | null }
-        hourly: {
-          time: string[]
-          precipitation: (number | null)[]
-          precipitation_probability: (number | null)[]
-          temperature_2m: (number | null)[]
-        }
+    const errors: string[] = []
+    for (const source of [fetchOpenMeteo, fetchMetNo]) {
+      try {
+        const { current, forecast } = await source()
+        this.current = current
+        this.forecast = forecast
+        this.lastFetchMs = Date.now()
+        this.lastError = null
+        return
+      } catch (e) {
+        errors.push(e instanceof Error ? e.message : String(e))
       }
-
-      const interval = payload.current.interval || 900
-      this.current = {
-        timestamp: utcIso(payload.current.time),
-        rain_mm_h: Number(((payload.current.precipitation ?? 0) * 3600) / interval),
-        temperature_c: payload.current.temperature_2m ?? null,
-        source: 'open-meteo',
-      }
-      const hours: WeatherForecast['hours'] = []
-      for (let i = 0; i < payload.hourly.time.length; i++) {
-        const p = payload.hourly.precipitation[i]
-        if (p == null) continue
-        hours.push({
-          timestamp: utcIso(payload.hourly.time[i]),
-          rain_mm_h: Number(p),
-          precip_probability: payload.hourly.precipitation_probability[i] ?? null,
-          temperature_c: payload.hourly.temperature_2m[i] ?? null,
-        })
-      }
-      this.forecast = {
-        source: 'open-meteo',
-        fetched_at: new Date().toISOString(),
-        hours,
-      }
-      this.lastFetchMs = Date.now()
-      this.lastError = null
-    } catch (e) {
-      const m = mockWeather()
-      this.current = m.current
-      this.forecast = m.forecast
-      this.lastFetchMs = Date.now()
-      this.lastError = e instanceof Error ? e.message : String(e)
     }
+    const m = mockWeather()
+    this.current = m.current
+    this.forecast = m.forecast
+    this.lastFetchMs = Date.now()
+    this.lastError = errors.join('; ')
   }
 }
 
