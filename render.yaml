@@ -1,0 +1,15 @@
+# Render Blueprint: one Node web service runs the page, the APIs and the live BMTC feed.
+# NODE_ENV is set by `npm start`, not here: set during the build, npm ci would skip tsc and vite.
+services:
+  - type: web
+    name: goldenpath
+    runtime: node
+    branch: feat/live-bmtc-demo
+    plan: free
+    region: singapore # closest Render region to Bengaluru
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /v1/health
+    envVars:
+      - key: NODE_VERSION
+        value: "24" # server.ts runs as TypeScript directly, which needs Node 22.18+
