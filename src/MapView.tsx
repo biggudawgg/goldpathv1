@@ -7,7 +7,7 @@ import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url'
 import type { FeatureCollection } from 'geojson'
 import { MapPin, Navigation } from 'lucide-react'
 import { Ripple } from '@/components/ui/ripple'
-import { getBuses, getHeatmap, type Hospital, type RouteResponse } from './api'
+import { getBuses, getHeatmap, getTraces, type Hospital, type RouteResponse } from './api'
 import type { Fix } from './track'
 
 // maplibre looks for its worker next to its own module file, which bundling moves: point it at the emitted asset
@@ -124,8 +124,12 @@ export function MapView({ fix, follow, onUserMove, route, destination, showTraff
       }
     })
     m.on('load', () => {
-      for (const id of ['heat', 'alt', 'gap', 'best', 'acc', 'hosp', 'bus']) m.addSource(id, { type: 'geojson', data: EMPTY })
-      m.addLayer({ id: 'heat', type: 'line', source: 'heat', paint: { 'line-color': LEVEL_COLOR as never, 'line-width': 3, 'line-opacity': 0.8 } })
+      for (const id of ['heat', 'trace', 'alt', 'gap', 'best', 'acc', 'hosp', 'bus']) m.addSource(id, { type: 'geojson', data: EMPTY })
+      // the model's grid, faint; bus traces on top follow the real streets buses drove
+      m.addLayer({ id: 'heat', type: 'line', source: 'heat', paint: { 'line-color': LEVEL_COLOR as never, 'line-width': 2, 'line-opacity': 0.35 } })
+      m.addLayer({ id: 'trace', type: 'line', source: 'trace', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: {
+        'line-color': LEVEL_COLOR as never, 'line-width': ['interpolate', ['linear'], ['zoom'], 12, 2.5, 16, 6], 'line-opacity': 0.85,
+      } })
       m.addLayer({ id: 'alt', type: 'line', source: 'alt', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#71717a', 'line-width': 4, 'line-opacity': 0.6, 'line-dasharray': [2, 1.5] } })
       m.addLayer({ id: 'gap', type: 'line', source: 'gap', layout: { 'line-cap': 'round' }, paint: { 'line-color': '#2563eb', 'line-width': 3, 'line-opacity': 0.7, 'line-dasharray': [1, 2] } })
       m.addLayer({ id: 'best-casing', type: 'line', source: 'best', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 10 } })
@@ -213,8 +217,10 @@ export function MapView({ fix, follow, onUserMove, route, destination, showTraff
     const m = map.current
     if (!ready || !m) return
     const src = m.getSource('heat') as GeoJSONSource
+    const traces = m.getSource('trace') as GeoJSONSource
     if (!showTraffic) {
       src.setData(EMPTY)
+      traces.setData(EMPTY)
       return
     }
     let alive = true
@@ -224,6 +230,7 @@ export function MapView({ fix, follow, onUserMove, route, destination, showTraff
       if (m.getZoom() < TRAFFIC_MIN_ZOOM) {
         setZoomedOut(true)
         loaded = null
+        traces.setData(EMPTY)
         return src.setData(EMPTY)
       }
       setZoomedOut(false)
@@ -233,7 +240,11 @@ export function MapView({ fix, follow, onUserMove, route, destination, showTraff
       const dx = (b.getEast() - b.getWest()) / 2
       const area = new maplibregl.LngLatBounds([b.getWest() - dx, b.getSouth() - dy], [b.getEast() + dx, b.getNorth() + dy])
       loaded = area
-      getHeatmap([area.getSouth(), area.getWest(), area.getNorth(), area.getEast()])
+      const bbox: [number, number, number, number] = [area.getSouth(), area.getWest(), area.getNorth(), area.getEast()]
+      getTraces(bbox).then((t) => {
+        if (alive) traces.setData({ type: 'FeatureCollection', features: t.traces.map((x) => ({ type: 'Feature', properties: { level: x.level }, geometry: { type: 'LineString', coordinates: lonLat(x.coords) } })) })
+      }, () => {}) // keep the last traces
+      getHeatmap(bbox)
         .then((h) => {
           if (alive) src.setData({
             type: 'FeatureCollection',

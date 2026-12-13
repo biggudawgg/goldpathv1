@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ingest, sampleFromDetail, type BusDetail, type BusFix } from './bmtc.ts'
+import { busLevel, ingest, sampleFromDetail, type BusDetail, type BusFix } from './bmtc.ts'
 import { buildBengaluruGraph } from './graph.ts'
 import { CORRIDORS } from './weather.ts'
 import { straight } from './train.ts'
@@ -46,5 +46,14 @@ describe('straight', () => {
     expect(pts).toHaveLength(3)
     expect(pts[0]).toEqual([12.941, 77.5655])
     expect(pts[2][0]).toBeCloseTo(12.9635, 6)
+  })
+})
+
+describe('traces', () => {
+  it('a speed sample carries where the bus drove, coloured by speed', () => {
+    const [s] = run(fix(77.5966, 0), fix(77.5996, 60))
+    expect(s.from).toEqual([12.9716, 77.5966])
+    expect(s.to).toEqual([12.9716, 77.5996])
+    expect([busLevel(30), busLevel(19.5), busLevel(10), busLevel(3)]).toEqual(['green', 'yellow', 'orange', 'red'])
   })
 })

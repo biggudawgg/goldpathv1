@@ -81,5 +81,8 @@ export type TrainStatus = {
 export const getTraining = () => req<TrainStatus>(`${PREDICT}/v1/demo/train`)
 export const trainDemo = (origin: [number, number], minutes: number) =>
   req<TrainStatus>(`${PREDICT}/v1/demo/train`, { method: 'POST', body: JSON.stringify({ origin, minutes }) })
+/** Where buses drove and how fast: live (last 15 min) and saved from demo training. */
+export const getTraces = (bbox: [number, number, number, number]) =>
+  req<{ traces: { coords: [number, number][]; speed_kph: number; level: string; source: string }[] }>(`${PREDICT}/v1/traces?bbox=${bbox.join(',')}`)
 export const getHeatmap = (bbox: [number, number, number, number]) =>
   req<{ data_source: string; stale: boolean; segments: HeatSegment[] }>(`${PREDICT}/v1/heatmap?horizon_min=0&hide_grey=true&bbox=${bbox.join(',')}`)

@@ -22,7 +22,13 @@ const M_PER_DEG = 111_195
 
 export interface Corridor { corridor_id: string; polyline: number[][] }
 export interface BusFix { id: string; lat: number; lon: number; t: number; halted: boolean; route?: string }
-export interface SpeedSample { segment_id: string; corridor_id: string | null; kph: number; t: number; bus: string }
+export interface SpeedSample {
+  segment_id: string; corridor_id: string | null; kph: number; t: number; bus: string
+  from?: [number, number]; to?: [number, number] // where the bus actually drove, for the detailed heatmap
+}
+
+/** Congestion colour for a bus speed; buses stop and crawl more than cars, so these sit below car free-flow. */
+export const busLevel = (kph: number) => (kph >= 25 ? 'green' : kph >= 15 ? 'yellow' : kph >= 8 ? 'orange' : 'red')
 /** One /vasudha/location record. pSp and the halt block are not in the spec; pSp matched speeds derived from
  * positions to a median 3.4 km/h when checked against 40 moving buses, so it is km/h. */
 export interface BusDetail { lat: number; lon: number; t: number; kph: number; bearing: number; halted: boolean; terminal: boolean }
@@ -84,7 +90,7 @@ export function ingest(G: RoadGraph, corridors: Corridor[], last: Map<string, Bu
     const kph = (haversineM(p.lat, p.lon, f.lat, f.lon) / dt) * 3.6
     if (kph > 80) continue // GPS jump
     const seg = matchSegment(G, [(p.lat + f.lat) / 2, (p.lon + f.lon) / 2], [f.lat - p.lat, f.lon - p.lon])
-    if (seg) out.push({ segment_id: seg, corridor_id: corridorOf(corridors, (p.lat + f.lat) / 2, (p.lon + f.lon) / 2), kph, t: f.t, bus: f.id })
+    if (seg) out.push({ segment_id: seg, corridor_id: corridorOf(corridors, (p.lat + f.lat) / 2, (p.lon + f.lon) / 2), kph, t: f.t, bus: f.id, from: [p.lat, p.lon], to: [f.lat, f.lon] })
   }
   return out
 }
@@ -99,7 +105,7 @@ export function sampleFromDetail(G: RoadGraph, corridors: Corridor[], last: Map<
   const rad = (d.bearing * Math.PI) / 180
   const dir = Number.isFinite(rad) ? [Math.cos(rad), Math.sin(rad) / Math.cos((d.lat * Math.PI) / 180)] : [0, 0]
   const seg = matchSegment(G, [d.lat, d.lon], dir)
-  return seg ? { segment_id: seg, corridor_id: corridorOf(corridors, d.lat, d.lon), kph: d.kph, t: d.t, bus: id } : null
+  return seg ? { segment_id: seg, corridor_id: corridorOf(corridors, d.lat, d.lon), kph: d.kph, t: d.t, bus: id, ...(p && { from: [p.lat, p.lon] as [number, number], to: [d.lat, d.lon] as [number, number] }) } : null
 }
 
 /** /vasudha/location for each bus; a bus whose lookup fails is left out. `blocked`: the server refused (403/429). */
@@ -124,28 +130,36 @@ async function fetchDetails(ids: string[]): Promise<{ details: Map<string, BusDe
   return { details: out, blocked }
 }
 
-/** Route ids of buses that run along each corridor: routes between the stops at consecutive waypoints, both ways
- * (few routes run a whole corridor end to end). */
-async function discoverRoutes(corridors: Corridor[]): Promise<Map<string, string>> {
-  const ids = new Map<string, string>() // route id -> route name, e.g. 500-D
-  const stop = async ([lat, lon]: number[]) =>
-    (await getJson<{ stop_id: string }[]>(`${API}/scheduler_v4/v4/bengaluru/nearby/stops?lat=${lat}&lon=${lon}&transitMode=bus`))[0]?.stop_id
-  for (const c of corridors) {
-    try {
-      const stops = await Promise.all(c.polyline.map(stop))
-      for (let i = 1; i < stops.length; i++) {
-        const [a, b] = [stops[i - 1], stops[i]]
-        if (!a || !b) continue
-        for (const [from, to] of [[a, b], [b, a]]) {
-          const rs = await getJson<{ routeId: string; routeName?: string }[]>(`${API}/scheduler_v4/v5/bengaluru/routesbetweenstops?fromStopId=${from}&toStopId=${to}&mTicketEnabled=true`)
-          for (const r of rs) ids.set(r.routeId, r.routeName ?? r.routeId)
-        }
-      }
-    } catch {
-      // one corridor failing still leaves the others; an empty result is retried next poll
+// stops and stop-to-stop routes don't change within a run; many drives share stops (all start at the same place)
+const stopCache = new Map<string, Promise<string | undefined>>()
+const pairCache = new Map<string, Promise<{ routeId: string; routeName?: string }[]>>()
+
+/** Route ids (-> names, e.g. 500-D) of buses that run along a corridor: routes between the stops at consecutive
+ * waypoints, both ways (few routes run a whole corridor end to end). */
+async function corridorRoutes(c: Corridor): Promise<Map<string, string>> {
+  const stop = ([lat, lon]: number[]) => {
+    const key = `${lat.toFixed(4)},${lon.toFixed(4)}`
+    if (!stopCache.has(key)) {
+      stopCache.set(key, getJson<{ stop_id: string }[]>(`${API}/scheduler_v4/v4/bengaluru/nearby/stops?lat=${lat}&lon=${lon}&transitMode=bus`)
+        .then((s) => s[0]?.stop_id, (e) => { stopCache.delete(key); throw e }))
     }
+    return stopCache.get(key)!
   }
-  if (!ids.size) throw new Error('No BMTC routes found along the corridors')
+  const between = (from: string, to: string) => {
+    const key = `${from}>${to}`
+    if (!pairCache.has(key)) {
+      pairCache.set(key, getJson<{ routeId: string; routeName?: string }[]>(`${API}/scheduler_v4/v5/bengaluru/routesbetweenstops?fromStopId=${from}&toStopId=${to}&mTicketEnabled=true`)
+        .catch((e) => { pairCache.delete(key); throw e }))
+    }
+    return pairCache.get(key)!
+  }
+  const ids = new Map<string, string>()
+  const stops = await Promise.all(c.polyline.map(stop))
+  for (let i = 1; i < stops.length; i++) {
+    const [a, b] = [stops[i - 1], stops[i]]
+    if (!a || !b || a === b) continue
+    for (const [from, to] of [[a, b], [b, a]]) for (const r of await between(from, to)) ids.set(r.routeId, r.routeName ?? r.routeId)
+  }
   return ids
 }
 
@@ -216,6 +230,7 @@ export class BmtcFeed {
   private readonly stopNear = new Map<string, boolean>() // ~100 m cell -> a stop within DWELL_M; stops don't move
   private routeIds: string[] = []
   private routeNames = new Map<string, string>()
+  private readonly routesBy = new Map<string, Map<string, string>>() // corridor id -> its routes, looked up once
   private active: string[] = []
   private lastFullScan = 0
   private busy = false
@@ -227,9 +242,10 @@ export class BmtcFeed {
     this.corridors = [...corridors]
   }
 
-  /** Follow buses along more corridors (same id replaces); routes are looked up again on the next poll. */
+  /** Follow buses along more corridors (same id replaces); their routes are looked up on the next poll. */
   addCorridors(cs: Corridor[]) {
     const ids = new Set(cs.map((c) => c.corridor_id))
+    for (const id of ids) this.routesBy.delete(id)
     this.corridors = [...this.corridors.filter((c) => !ids.has(c.corridor_id)), ...cs]
     this.routeIds = []
     this.active = []
@@ -248,7 +264,16 @@ export class BmtcFeed {
     this.status.last_attempt = new Date().toISOString()
     try {
       if (!this.routeIds.length) {
-        this.routeNames = await discoverRoutes(this.corridors)
+        for (const c of this.corridors) {
+          if (this.routesBy.has(c.corridor_id)) continue
+          try {
+            this.routesBy.set(c.corridor_id, await corridorRoutes(c))
+          } catch {
+            // this corridor is looked up again the next time corridors change; the others still count
+          }
+        }
+        this.routeNames = new Map([...this.routesBy.values()].flatMap((m) => [...m]))
+        if (!this.routeNames.size) throw new Error('No BMTC routes found along the corridors')
         this.routeIds = [...this.routeNames.keys()]
       }
       const full = !this.active.length || Date.now() - this.lastFullScan > FULL_SCAN_MS
@@ -309,6 +334,11 @@ export class BmtcFeed {
       lat: f.lat, lon: f.lon, timestamp: new Date(f.t).toISOString(), halted: f.halted,
       speed_kph: kph.has(f.id) ? Number(kph.get(f.id)!.toFixed(1)) : null,
     }))
+  }
+
+  /** Fresh samples that know where the bus drove, for the detailed heatmap. */
+  traces(now = Date.now()) {
+    return this.fresh(now).filter((s) => s.from && s.to)
   }
 
   /** Samples from the last 15 minutes. */

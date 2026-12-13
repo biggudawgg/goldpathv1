@@ -1,6 +1,6 @@
 import crypto from 'node:crypto'
 import express from 'express'
-import { BmtcFeed } from './bmtc.ts'
+import { BmtcFeed, busLevel } from './bmtc.ts'
 import {
   buildBengaluruGraph,
   congestionLevel,
@@ -345,6 +345,21 @@ export function createPredictRouter(weather: WeatherStore) {
     } catch (err) {
       res.status(err instanceof ApiError ? err.status : 422).json({ detail: err instanceof Error ? err.message : 'Training failed' })
     }
+  })
+
+  // detailed heatmap: where buses actually drove and how fast, live (last 15 min) plus saved from training
+  router.get('/v1/traces', (req, res) => {
+    const box = typeof req.query.bbox === 'string' ? req.query.bbox.split(',').map(Number) : []
+    if (box.length !== 4 || box.some(Number.isNaN)) {
+      res.status(422).json({ detail: 'bbox must be s,w,n,e' })
+      return
+    }
+    const [s, w, n, e] = box
+    const inside = (lat: number, lon: number) => lat >= s && lat <= n && lon >= w && lon <= e
+    const trace = (a: number[], b: number[], kph: number, source: string) => ({ coords: [a, b], speed_kph: Number(kph.toFixed(1)), level: busLevel(kph), source })
+    const live = state.bmtc.traces().filter((x) => inside(...x.to!) || inside(...x.from!)).map((x) => trace(x.from!, x.to!, x.kph, 'live'))
+    const trained = state.trainer.traces.filter((t) => inside(t[2], t[3]) || inside(t[0], t[1])).map((t) => trace([t[0], t[1]], [t[2], t[3]], t[4], 'trained'))
+    res.json({ generated_at: new Date().toISOString(), traces: [...trained, ...live].slice(-15_000) })
   })
 
   router.get('/v1/demo/train', (_req, res) => {
