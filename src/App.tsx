@@ -117,6 +117,8 @@ function Vehicle() {
   const [hospitals, setHospitals] = useState<Hospital[] | null>(null)
   const [hospitalError, setHospitalError] = useState<string | null>(null)
   const [hospitalsOffline, setHospitalsOffline] = useState(false)
+  const [estimate, setEstimate] = useState('')
+  const [selectedEstimate, setSelectedEstimate] = useState('')
   const [online, setOnline] = useState(() => navigator.onLine)
   const [selected, setSelected] = useState<Hospital | null>(null)
   const [patient, setPatient] = useState<string | null>(null) // recorded conditions, memory only: never stored or sent
@@ -262,17 +264,29 @@ function Vehicle() {
   useEffect(() => {
     if (!origin) return
     let alive = true
+    setHospitals(null)
+    setEstimate('')
     const load = () => getHospitals([origin.lat, origin.lon], needs).then(
       (r) => {
         if (!alive) return
         setLabels({ facilities: r.facilities, schemes: r.schemes })
-        setHospitals(r.hospitals)
+        const cachedDate = Date.parse(r.cachedAt ?? '')
+        const source = fromMap ? 'Map centre' : 'GPS position'
+        const time = new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+        setEstimate(r.offline
+          ? `Cached · ${Number.isFinite(cachedDate) ? new Date(cachedDate).toLocaleString() : 'Age unknown'} · Previous origin`
+          : `${source} · ${r.stale ? 'Stale estimates' : r.data_source || 'Predicted'} · ${time}`)
+        // The service worker can return the last list for a different combination of filters.
+        setHospitals(r.offline ? r.hospitals.filter(h => needs.every(key =>
+          (h.facilities[key] ?? h.schemes[key])?.available === true)) : r.hospitals)
         setHospitalsOffline(!!r.offline)
         setHospitalError(null)
       },
       (e) => {
         if (!alive) return
         if (!fromMap && e instanceof HttpError && e.status === 422) return setGpsOutside(true) // GPS outside the city: use the map
+        setHospitals(null)
+        setEstimate('')
         setHospitalError(e instanceof HttpError && e.status < 500 ? `${e.message}. Move the map to Bengaluru.` : 'Hospitals unavailable, retrying…')
       },
     )
@@ -285,8 +299,15 @@ function Vehicle() {
   }, [origin, needs, fromMap])
 
   function showHospital(id: string) {
+    const ranked = hospitals?.find(h => h.id === id)
+    if (ranked) {
+      setSelectedEstimate(estimate)
+      setSelected(ranked)
+      return
+    }
     getHospital(id, origin && [origin.lat, origin.lon]).then((r) => {
       setLabels({ facilities: r.facilities, schemes: r.schemes })
+      setSelectedEstimate(fromMap ? 'Map centre' : 'GPS position')
       setSelected(r.hospital)
     }, () => toastManager.add({ title: 'Hospital details unavailable', description: 'Try again in a moment', type: 'error' }))
   }
@@ -364,6 +385,7 @@ function Vehicle() {
         showAlternatives={showAlt}
         onPick={pick}
         hospitals={hospitals ?? []}
+        selectedId={selected?.id}
         onHospital={showHospital}
         onView={(c) => setViewAnchor((a) => (!a || distanceM(a, c) > HOSPITALS_REFRESH_M ? c : a))}
       />
@@ -469,12 +491,15 @@ function Vehicle() {
         error={hospitalError}
         fromMap={fromMap}
         offline={hospitalsOffline}
+        estimate={estimate}
         needs={needs}
         onNeeds={(n) => {
+          setSelected(null)
+          setEstimate('')
           setNeeds(n)
           setHospitals(null)
         }}
-        onSelect={(h) => setSelected(h)}
+        onSelect={(h) => {setSelectedEstimate(estimate); setSelected(h)}}
       />
       <Patient
         key={patientKey}
@@ -483,11 +508,11 @@ function Vehicle() {
         at={origin && [origin.lat, origin.lon]}
         fromMap={fromMap}
         labels={labels}
-        onOpenHospital={setSelected}
+        onOpenHospital={h => {setSelectedEstimate(fromMap ? 'Map centre' : 'GPS position'); setSelected(h)}}
         onRoute={routeTo}
         onRecord={setPatient}
       />
-      <HospitalPanel hospital={selected} labels={labels} fromMap={fromMap} onOpenChange={(o) => !o && setSelected(null)} onRoute={routeTo} />
+      <HospitalPanel estimate={selectedEstimate} hospital={selected} labels={labels} fromMap={fromMap} onOpenChange={(o) => !o && setSelected(null)} onRoute={routeTo} />
 
       <Drawer open={open === 'weather'} onOpenChange={(o) => setOpen(o ? 'weather' : null)}>
         <DrawerPopup showBar>

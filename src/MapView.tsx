@@ -47,13 +47,14 @@ type Props = {
   showAlternatives: boolean
   /** Map tapped (not dragged) at [lat, lon]. */
   onPick: (at: [number, number]) => void
+  selectedId?: string
   hospitals: Hospital[]
   onHospital: (id: string) => void
   /** The map's centre after it loads and after every move. */
   onView: (center: { lat: number; lon: number }) => void
 }
 
-export function MapView({ fix, follow, onUserMove, route, destination, showTraffic, showAlternatives, onPick, hospitals, onHospital, onView }: Props) {
+export function MapView({ fix, follow, onUserMove, route, destination, showTraffic, showAlternatives, onPick, hospitals, selectedId, onHospital, onView }: Props) {
   const box = useRef<HTMLDivElement>(null)
   const map = useRef<maplibregl.Map | null>(null)
   const [ready, setReady] = useState(false)
@@ -113,10 +114,17 @@ export function MapView({ fix, follow, onUserMove, route, destination, showTraff
       m.addLayer({ id: 'acc', type: 'fill', source: 'acc', paint: { 'fill-color': '#3b82f6', 'fill-opacity': 0.12 } })
       // hospitals: red when a person verified something there, white with a red ring when only OpenStreetMap says so
       m.addLayer({ id: 'hosp', type: 'circle', source: 'hosp', paint: {
-        'circle-radius': ['interpolate', ['linear'], ['zoom'], 11, 5, 15, 9],
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 11, 6, 14, 12],
         'circle-color': ['case', ['>', ['get', 'verified'], 0], '#dc2626', '#ffffff'],
-        'circle-stroke-color': '#dc2626', 'circle-stroke-width': 2.5,
+        'circle-stroke-color': ['case', ['get', 'selected'], '#18181b', '#dc2626'],
+        'circle-stroke-width': ['case', ['get', 'selected'], 5, 2.5],
       } })
+      m.addLayer({ id: 'hospital-rank', type: 'symbol', source: 'hosp', minzoom: 13,
+        layout: { 'text-field': ['to-string', ['get', 'rank']], 'text-size': 12,
+          'text-font': ['Noto Sans Regular'], 'text-ignore-placement': true,
+          'symbol-sort-key': ['get', 'rank'] },
+        paint: { 'text-color': ['case', ['>', ['get', 'verified'], 0], '#ffffff', '#18181b'] },
+      })
       setReady(true)
     })
     return () => m.remove()
@@ -173,9 +181,9 @@ export function MapView({ fix, follow, onUserMove, route, destination, showTraff
     if (!ready || !m) return
     ;(m.getSource('hosp') as GeoJSONSource).setData({
       type: 'FeatureCollection',
-      features: hospitals.map((h) => ({ type: 'Feature', properties: { id: h.id, verified: h.verified_count }, geometry: { type: 'Point', coordinates: [h.lon, h.lat] } })),
+      features: hospitals.map((h, index) => ({ type: 'Feature', properties: { id: h.id, verified: h.verified_count, rank: index + 1, selected: selectedId === h.id }, geometry: { type: 'Point', coordinates: [h.lon, h.lat] } })),
     })
-  }, [ready, hospitals])
+  }, [ready, hospitals, selectedId])
 
   // traffic heatmap around the visible area, refreshed every 60 s (CONTRACTS §3) and when the view leaves the loaded area
   useEffect(() => {

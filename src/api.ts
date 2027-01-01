@@ -35,7 +35,10 @@ async function req<T>(url: string, init: RequestInit = {}): Promise<T> {
   }
   const body = await r.json()
   // the service worker answered from its cache (no signal): say so on screen
-  if (r.headers.get('x-gp-offline') && body && typeof body === 'object') body.offline = true
+  if (r.headers.get('x-gp-offline') && body && typeof body === 'object') {
+    body.offline = true
+    body.cachedAt = r.headers.get('date')
+  }
   return body as T
 }
 
@@ -65,7 +68,7 @@ export type Hospital = {
 export type HospitalLabels = { facilities: Record<string, string>; schemes: Record<string, string> }
 
 export const getHospitals = (at: [number, number], needs: string[], limit = 30) =>
-  req<HospitalLabels & { data_source: string; stale: boolean; hospitals: Hospital[]; offline?: boolean }>(
+  req<HospitalLabels & { data_source: string; stale: boolean; hospitals: Hospital[]; offline?: boolean; cachedAt?: string | null }>(
     `${PREDICT}/v1/hospitals?lat=${at[0]}&lon=${at[1]}&limit=${limit}&needs=${needs.join(',')}`)
 
 export const getHospital = (id: string, at: [number, number] | null) =>

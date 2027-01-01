@@ -77,12 +77,12 @@ export function TripSheet({ trip, route, routeError, routeVersion, fix, open, on
             <div className="flex items-start justify-between gap-3 pr-8">
               <div className="min-w-0">
                 <p className="text-xs font-medium tracking-wide text-red-600 uppercase">{trip.started ? 'En route' : 'Route preview'}</p>
-                <p className="truncate font-semibold">{label}</p>
+                <p className="line-clamp-2 break-words font-semibold">{label}</p>
                 {patient && <p className="truncate text-xs text-zinc-600">Patient: {patient}</p>}
               </div>
               {route && <DataBadge route={route} />}
             </div>
-            <div className="mt-3 flex items-end gap-6">
+            <div className="mt-3 flex flex-wrap items-end gap-4">
               <div>
                 <p className="text-xs text-zinc-500">ETA</p>
                 <p className="text-2xl font-semibold tabular-nums">
@@ -96,6 +96,7 @@ export function TripSheet({ trip, route, routeError, routeVersion, fix, open, on
                 </p>
               </div>
             </div>
+            <span className="mt-2 block text-sm font-semibold text-blue-800">{trip.started ? 'View trip details' : 'Review route and start'}</span>
             {routeError && <p role="alert" className="mt-2 text-xs text-red-600">{routeError}</p>}
           </button>
           <button

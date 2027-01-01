@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Check, CircleHelp, ExternalLink, MapPin, Navigation, Phone, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { buttonVariants } from '@/components/ui/button'
@@ -51,24 +52,36 @@ type ListProps = {
   hospitals: Hospital[] | null
   error: string | null
   offline: boolean
+  estimate: string
   fromMap: boolean
   needs: string[]
   onNeeds: (n: string[]) => void
   onSelect: (h: Hospital) => void
 }
 
-export function HospitalList({ open, onOpenChange, labels, hospitals, error, offline, fromMap, needs, onNeeds, onSelect }: ListProps) {
+export function HospitalList({ open, onOpenChange, labels, hospitals, error, offline, estimate, fromMap, needs, onNeeds, onSelect }: ListProps) {
+  const [query, setQuery] = useState('')
+  const matches = hospitals?.map((hospital, index) => ({hospital, rank: index + 1})).filter(({hospital}) =>
+    [hospital.name, hospital.address, ...hospital.osm_specialities].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
   const toggle = (k: string) => onNeeds(needs.includes(k) ? needs.filter((n) => n !== k) : [...needs, k])
   return (
-    <Drawer open={open} onOpenChange={onOpenChange}>
+    <Drawer open={open} onOpenChange={value => {
+      if (!value) setQuery('')
+      onOpenChange(value)
+    }}>
       <DrawerPopup showBar>
         <DrawerHeader>
           <DrawerTitle>Hospitals</DrawerTitle>
           <DrawerDescription>
-            {fromMap ? 'No GPS position here: times are from the centre of the map. Move the map to change it.' : 'By predicted travel time from your position.'} Tap one for details.
+            <span role="status" className={`block rounded-lg p-2 text-sm font-medium ${offline || fromMap ? 'bg-amber-100 text-amber-950' : 'bg-zinc-800 text-white'}`}>
+              {estimate || 'Checking travel times…'}
+            </span>
+            {offline ? 'Saved list. Times and coverage may have changed.' : fromMap ? 'No GPS. Move the map to change the origin.' : 'Ranked by predicted travel time.'}
           </DrawerDescription>
         </DrawerHeader>
         <DrawerPanel className="space-y-3">
+          <input type="search" aria-label="Search listed hospitals" placeholder="Hospital, area or specialty"
+            className="w-full rounded-xl border border-zinc-300 px-4 py-3" value={query} onChange={event => setQuery(event.target.value)} />
           {labels && (
             <div className="flex flex-wrap gap-1.5" role="group" aria-label="Must have">
               {Object.entries({ ...labels.facilities, ...labels.schemes }).map(([k, label]) => (
@@ -84,19 +97,21 @@ export function HospitalList({ open, onOpenChange, labels, hospitals, error, off
               ))}
             </div>
           )}
-          {offline && <p role="status" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">No signal: this is the list from your last connection. Travel times may be out of date.</p>}
           {needs.length > 0 && <p className="text-xs text-zinc-500">Showing hospitals where every selected facility is listed (verified or not). Unchecked hospitals are hidden.</p>}
           {error ? <p role="alert" className="text-sm text-red-600">{error}</p>
             : !hospitals ? <p className="flex items-center gap-2 text-sm text-zinc-500"><Spinner /> Finding hospitals…</p>
-              : !hospitals.length ? <p className="text-sm text-zinc-500">No hospital within an hour has all of these listed. Remove a filter.</p>
+              : !matches?.length && !!query.trim() ? <button type="button" onClick={() => setQuery('')} className="underline">No matches · Clear search</button>
+            : offline && !hospitals.length ? <p>No saved matches. Reconnect to update the list.</p>
+            : !hospitals.length ? <p className="text-sm text-zinc-500">No hospital within an hour has all of these listed. Remove a filter.</p>
                 : (
                   <ul className="divide-y">
-                    {hospitals.map((h) => (
+                    {matches?.map(({hospital: h, rank}) => (
                       <li key={h.id}>
                         <button type="button" onClick={() => onSelect(h)} className="flex w-full items-start gap-3 py-2.5 text-left">
-                          <span className="w-14 shrink-0 pt-0.5 text-sm font-semibold tabular-nums">{minutes(h.eta_s)}</span>
+                          <span className="grid size-7 shrink-0 place-items-center rounded-full bg-zinc-900 text-xs font-bold text-white">{rank}</span>
+                          <span className="w-16 shrink-0 rounded-md bg-amber-100 p-1 text-center font-semibold tabular-nums">{minutes(h.eta_s)}</span>
                           <span className="min-w-0 flex-1 space-y-1">
-                            <span className="block truncate font-medium">{h.name}</span>
+                            <span className="block break-words font-semibold">{h.name}</span>
                             {labels && <Chips h={h} labels={labels} />}
                           </span>
                         </button>
@@ -116,10 +131,11 @@ type PanelProps = {
   labels: HospitalLabels | null
   onOpenChange: (o: boolean) => void
   onRoute: (h: Hospital) => void
+  estimate: string
   fromMap: boolean
 }
 
-export function HospitalPanel({ hospital: h, labels, onOpenChange, onRoute, fromMap }: PanelProps) {
+export function HospitalPanel({ hospital: h, labels, onOpenChange, onRoute, estimate, fromMap }: PanelProps) {
   return (
     <Drawer open={!!h} onOpenChange={onOpenChange}>
       <DrawerPopup showBar>
@@ -128,7 +144,7 @@ export function HospitalPanel({ hospital: h, labels, onOpenChange, onRoute, from
             <DrawerHeader>
               <DrawerTitle>{h.name}</DrawerTitle>
               <DrawerDescription>
-                {h.eta_s != null && <strong className="text-zinc-900">{minutes(h.eta_s)} {fromMap ? 'from the map centre' : 'away'} · </strong>}
+                {h.eta_s != null && <strong className="text-zinc-900">{minutes(h.eta_s)} · {estimate || (fromMap ? 'from the map centre' : 'away')} · </strong>}
                 {h.address ?? 'No address on record'}
               </DrawerDescription>
             </DrawerHeader>
