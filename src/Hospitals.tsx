@@ -1,9 +1,10 @@
-import { useState } from 'react'
-import { Check, CircleHelp, ExternalLink, MapPin, Navigation, Phone, X } from 'lucide-react'
+import { useMemo, useRef, useState } from 'react'
+import { Check, ChevronRight, CircleHelp, ExternalLink, MapPin, Navigation, Phone, Search, SlidersHorizontal, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { buttonVariants } from '@/components/ui/button'
 import { Drawer, DrawerDescription, DrawerHeader, DrawerPanel, DrawerPopup, DrawerTitle } from '@/components/ui/drawer'
 import { Spinner } from '@/components/ui/spinner'
+import { HospitalPreview } from './HospitalPreview'
 import type { Fact, Hospital, HospitalLabels } from './api'
 
 const minutes = (s?: number | null) => (s == null ? '–' : `${Math.max(1, Math.round(s / 60))} min`)
@@ -33,7 +34,7 @@ export function FactLine({ label, fact }: { label: string; fact: Fact }) {
 /** Facility badges for a list row: only what is (said to be) available; verified ones solid. */
 function Chips({ h, labels }: { h: Hospital; labels: HospitalLabels }) {
   const facts = Object.entries({ ...h.facilities, ...h.schemes }).filter(([, f]) => f.available)
-  if (!facts.length) return <p className="text-xs text-zinc-400">No facilities checked yet</p>
+  if (!facts.length) return <p className="text-xs text-zinc-600">No facilities checked yet</p>
   return (
     <div className="flex flex-wrap gap-1">
       {facts.map(([k, f]) => (
@@ -49,6 +50,7 @@ type ListProps = {
   open: boolean
   onOpenChange: (o: boolean) => void
   labels: HospitalLabels | null
+  origin: { lat: number; lon: number } | null
   hospitals: Hospital[] | null
   error: string | null
   offline: boolean
@@ -59,67 +61,105 @@ type ListProps = {
   onSelect: (h: Hospital) => void
 }
 
-export function HospitalList({ open, onOpenChange, labels, hospitals, error, offline, estimate, fromMap, needs, onNeeds, onSelect }: ListProps) {
+
+export function HospitalList({ open, onOpenChange, labels, hospitals, error, offline, estimate, fromMap, origin, needs, onNeeds, onSelect }: ListProps) {
   const [query, setQuery] = useState('')
-  const matches = hospitals?.map((hospital, index) => ({hospital, rank: index + 1})).filter(({hospital}) =>
-    [hospital.name, hospital.address, ...hospital.osm_specialities].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
+  const [filtersOpen, setFiltersOpen] = useState(false)
+  const close = useRef<HTMLButtonElement>(null)
+  const matches = useMemo(() => {
+    const needle = query.trim().toLowerCase()
+    return hospitals?.map((hospital, index) => ({ hospital, rank: index + 1 })).filter(({ hospital }) =>
+      [hospital.name, hospital.address, ...hospital.osm_specialities].join(' ').toLowerCase().includes(needle)) ?? []
+  }, [hospitals, query])
   const toggle = (k: string) => onNeeds(needs.includes(k) ? needs.filter((n) => n !== k) : [...needs, k])
+  const filters = labels && { ...labels.facilities, ...labels.schemes }
+  const active = needs.map(key => (filters?.[key] ?? key).split(' (')[0]).join(', ')
+  const title = offline ? 'Saved hospitals' : fromMap ? 'Hospitals near map centre' : 'Hospitals near you'
+
   return (
     <Drawer open={open} onOpenChange={value => {
-      if (!value) setQuery('')
+      if (!value) {
+        setQuery('')
+        setFiltersOpen(false)
+      }
       onOpenChange(value)
     }}>
-      <DrawerPopup showBar>
-        <DrawerHeader>
-          <DrawerTitle>Hospitals</DrawerTitle>
-          <DrawerDescription>
-            <span role="status" className={`block rounded-lg p-2 text-sm font-medium ${offline || fromMap ? 'bg-amber-100 text-amber-950' : 'bg-zinc-800 text-white'}`}>
-              {estimate || 'Checking travel times…'}
-            </span>
-            {offline ? 'Saved list. Times and coverage may have changed.' : fromMap ? 'No GPS. Move the map to change the origin.' : 'Ranked by predicted travel time.'}
-          </DrawerDescription>
-        </DrawerHeader>
-        <DrawerPanel className="space-y-3">
-          <input type="search" aria-label="Search listed hospitals" placeholder="Hospital, area or specialty"
-            className="w-full rounded-xl border border-zinc-300 px-4 py-3" value={query} onChange={event => setQuery(event.target.value)} />
-          {labels && (
-            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Must have">
-              {Object.entries({ ...labels.facilities, ...labels.schemes }).map(([k, label]) => (
-                <button
-                  key={k}
-                  type="button"
-                  aria-pressed={needs.includes(k)}
-                  onClick={() => toggle(k)}
-                  className={`rounded-full border px-2.5 py-1 text-xs ${needs.includes(k) ? 'border-red-500 bg-red-50 font-medium text-red-700' : 'border-zinc-200 text-zinc-600'}`}
-                >
-                  {label.split(' (')[0]}
-                </button>
-              ))}
-            </div>
+      <DrawerPopup variant="inset" className="nearby-panel" initialFocus={close}>
+        <DrawerPanel className="p-0" scrollFade={false}>
+          <div className="nearby-search">
+            <label>
+              <input type="search" aria-label="Search listed hospitals" placeholder="Search hospitals"
+                value={query} onChange={event => setQuery(event.target.value)} />
+              <Search size={18} strokeWidth={1.6} aria-hidden />
+            </label>
+            <button ref={close} type="button" aria-label="Close hospitals" onClick={() => {
+              setQuery('')
+              setFiltersOpen(false)
+              onOpenChange(false)
+            }}><X size={18} aria-hidden /></button>
+          </div>
+          {open && matches.length > 0 && !error && (
+            <HospitalPreview matches={matches} origin={offline ? null : origin} fromMap={fromMap} onSelect={onSelect} />
           )}
-          {needs.length > 0 && <p className="text-xs text-zinc-500">Showing hospitals where every selected facility is listed (verified or not). Unchecked hospitals are hidden.</p>}
-          {error ? <p role="alert" className="text-sm text-red-600">{error}</p>
-            : !hospitals ? <p className="flex items-center gap-2 text-sm text-zinc-500"><Spinner /> Finding hospitals…</p>
-              : !matches?.length && !!query.trim() ? <button type="button" onClick={() => setQuery('')} className="underline">No matches · Clear search</button>
-            : offline && !hospitals.length ? <p>No saved matches. Reconnect to update the list.</p>
-            : !hospitals.length ? <p className="text-sm text-zinc-500">No hospital within an hour has all of these listed. Remove a filter.</p>
-                : (
-                  <ul className="divide-y">
-                    {matches?.map(({hospital: h, rank}) => (
-                      <li key={h.id}>
-                        <button type="button" onClick={() => onSelect(h)} className="flex w-full items-start gap-3 py-2.5 text-left">
-                          <span className="grid size-7 shrink-0 place-items-center rounded-full bg-zinc-900 text-xs font-bold text-white">{rank}</span>
-                          <span className="w-16 shrink-0 rounded-md bg-amber-100 p-1 text-center font-semibold tabular-nums">{minutes(h.eta_s)}</span>
-                          <span className="min-w-0 flex-1 space-y-1">
-                            <span className="block break-words font-semibold">{h.name}</span>
-                            {labels && <Chips h={h} labels={labels} />}
-                          </span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-          <p className="text-xs text-zinc-400">✓ verified by a person · ? listed on OpenStreetMap, not verified. Free beds are not shown: no public live source exists.</p>
+          <div className="nearby-content">
+            <div className="nearby-heading">
+              <DrawerTitle>{title}</DrawerTitle>
+              {filters && (
+                <button type="button" onClick={() => setFiltersOpen(!filtersOpen)} aria-expanded={filtersOpen}
+                  aria-controls="hospital-filters" aria-label={`Facility filters${active ? ', ' + active : ''}`}>
+                  <SlidersHorizontal size={16} aria-hidden />
+                  Filters{needs.length > 0 && ` (${needs.length})`}
+                </button>
+              )}
+            </div>
+            <DrawerDescription className="nearby-source">
+              <span role="status" className={offline || fromMap || estimate.includes('Stale') ? 'is-warning' : ''}>
+                {estimate || (error ? 'No estimates available' : 'Checking travel times…')}
+              </span>
+              {offline ? 'Saved list. Times and coverage may have changed.' : fromMap ? 'GPS unavailable here. Move the main map to change the origin.' : ''}
+              {active && !filtersOpen && <span className="block">Listed for {active} · may be unverified</span>}
+            </DrawerDescription>
+            {filters && (
+              <div id="hospital-filters" hidden={!filtersOpen}>
+                <div className="nearby-filters" role="group" aria-label="Must have">
+                  {Object.entries(filters).map(([k, label]) => (
+                    <button key={k} type="button" aria-pressed={needs.includes(k)} onClick={() => toggle(k)}>
+                      {label.split(' (')[0]}
+                    </button>
+                  ))}
+                </div>
+                {needs.length > 0 && <p className="text-xs text-zinc-600">Every selected facility must be listed, verified or not. Unchecked hospitals are hidden.</p>}
+              </div>
+            )}
+            {error ? <p role="alert" className="text-sm text-red-700">{error}</p>
+              : !hospitals ? <p className="flex items-center gap-2 text-sm text-zinc-600"><Spinner /> Finding hospitals…</p>
+              : !matches.length && !!query.trim() ? <button type="button" onClick={() => setQuery('')} className="min-h-11 underline">No matches · Clear search</button>
+              : offline && !hospitals.length ? <p>No saved matches. Reconnect to update the list.</p>
+              : !hospitals.length ? <p className="text-sm text-zinc-600">No hospital within an hour has all of these listed. Remove a filter.</p>
+              : (
+                <ul className="nearby-results" aria-label="Hospitals ranked by predicted travel time">
+                  {matches.map(({ hospital: h, rank }) => (
+                    <li key={h.id}>
+                      <button type="button" onClick={() => onSelect(h)}>
+                        <span className="nearby-rank" data-colour={rank % 3}>{rank}</span>
+                        <span className="nearby-name">
+                          <strong>{h.name}</strong>
+                          <span className="nearby-time">{h.eta_s == null ? 'ETA unavailable' : `${minutes(h.eta_s)} estimated`}</span>
+                        </span>
+                        <span className="nearby-action"><ChevronRight size={17} aria-hidden /></span>
+                      </button>
+                      {h.phone?.status === 'verified' && (
+                        <a href={telHref(h.phone.number)} aria-label={`Call ${h.name}, verified number`}>
+                          <span className="nearby-action"><Phone size={15} aria-hidden /></span>
+                        </a>
+                      )}
+                      {labels && <div className="nearby-facts"><Chips h={h} labels={labels} /></div>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            <p className="mt-4 text-xs text-zinc-600">✓ verified by a person · ? listed on OpenStreetMap, not verified. Free beds are not shown. No public live source exists.</p>
+          </div>
         </DrawerPanel>
       </DrawerPopup>
     </Drawer>

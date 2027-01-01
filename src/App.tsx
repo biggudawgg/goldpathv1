@@ -18,6 +18,7 @@ import { HospitalList, HospitalPanel } from './Hospitals'
 import { Patient } from './Patient'
 import { MapView } from './MapView'
 import { TripSheet } from './TripSheet'
+import './dispatch.css'
 import { acceptFix, addMileage, bearingDeg, compass, distanceM, type Fix, type Mileage } from './track'
 
 const today = () => new Date().toLocaleDateString('en-CA')
@@ -45,7 +46,7 @@ const HOSPITALS_REFRESH_M = 1000 // re-sort hospitals by travel time after movin
 
 export default function App() {
   return (
-    <DynamicIslandProvider initialSize="long">
+    <DynamicIslandProvider initialSize="compact">
       <Vehicle />
     </DynamicIslandProvider>
   )
@@ -71,15 +72,15 @@ const DOT: Record<Tone, string> = { green: 'bg-emerald-400', amber: 'bg-amber-40
 
 function Island({ tone, text }: { tone: Tone; text: string }) {
   const { setSize } = useDynamicIslandSize()
-  useEffect(() => setSize('long'), [setSize])
+  useEffect(() => setSize('compact'), [setSize])
   return (
-    <div className="h-24" role="status" aria-live="polite">
+    <div className="dispatch-gps" role="status" aria-live="polite">
       <DynamicIsland id="tracking">
-        <DynamicContainer className="flex size-full items-center gap-3 px-4 text-left text-white">
-          <span className={`size-3 shrink-0 rounded-full ${DOT[tone]} ${tone === 'green' ? 'animate-pulse' : ''}`} aria-hidden />
+        <DynamicContainer className="flex size-full items-center justify-center gap-2 px-3 text-left text-white">
+          <span className={`size-2 shrink-0 rounded-full ${DOT[tone]} ${tone === 'green' ? 'animate-pulse' : ''}`} aria-hidden />
           {tone === 'green'
-            ? <AnimatedShinyText className="truncate text-sm text-emerald-300">{text}</AnimatedShinyText>
-            : <span className="truncate text-sm">{text}</span>}
+            ? <AnimatedShinyText className="text-xs text-emerald-300">{text}</AnimatedShinyText>
+            : <span className="text-xs leading-tight">{text}</span>}
         </DynamicContainer>
       </DynamicIsland>
     </div>
@@ -372,9 +373,21 @@ function Vehicle() {
         } }
 
   const speed = Math.round(fix?.speed_kph ?? 0)
+  const holdControl = action && (
+    <HoldButton
+      key={action.key}
+      variant={action.variant}
+      icon={action.icon}
+      completeLabel={action.done}
+      onHoldComplete={() => { setOpen(null); action.run() }}
+      className="h-14 min-w-0 flex-1 rounded-full px-2 text-sm sm:text-base"
+    >
+      {action.label}
+    </HoldButton>
+  )
 
   return (
-    <main className="relative h-dvh overflow-hidden bg-zinc-100">
+    <main className="relative h-dvh overflow-hidden bg-zinc-100" data-trip-open={open === 'trip'}>
       <MapView
         fix={fix}
         follow={follow}
@@ -390,24 +403,25 @@ function Vehicle() {
         onView={(c) => setViewAnchor((a) => (!a || distanceM(a, c) > HOSPITALS_REFRESH_M ? c : a))}
       />
 
-      <header className="pointer-events-none absolute inset-x-0 top-0 flex items-start p-3">
-        <div className="pointer-events-auto flex items-center gap-2 rounded-full bg-white/95 py-1.5 pr-4 pl-1.5 shadow-md">
+      <header className="pointer-events-none absolute inset-x-0 top-0 flex items-center gap-2 p-3">
+        <div className="dispatch-identity pointer-events-auto flex items-center gap-2 rounded-full bg-white/95 py-1.5 pr-4 pl-1.5 shadow-md">
           <span className="grid size-9 place-items-center rounded-full bg-red-500 text-white"><Ambulance className="size-5" aria-hidden /></span>
           <div className="leading-tight">
             <p className="text-sm font-semibold">GoldenPath</p>
             <p className="text-xs text-zinc-500">Emergency routing</p>
           </div>
         </div>
+        <Island tone={tone} text={text} />
       </header>
 
-      <nav className="absolute top-24 left-3 flex flex-col gap-3 rounded-full bg-white/95 px-1.5 py-3 shadow-md" aria-label="Quick actions">
+      <nav className="dispatch-shortcuts absolute top-24 left-3 flex flex-col gap-3 rounded-full bg-white/95 px-1.5 py-3 shadow-md" aria-label="Quick actions">
         {trip && <RailButton label="Trip" onClick={() => setOpen('trip')}><Briefcase className="size-5" aria-hidden /></RailButton>}
         <RailButton label="Patient" onClick={() => setOpen('patient')}><Mic className="size-5" aria-hidden /></RailButton>
         <RailButton label="Hospitals" onClick={() => setOpen('hospitals')}><HospitalIcon className="size-5" aria-hidden /></RailButton>
         <RailButton label="Weather" count={rainy ? 1 : 0} onClick={() => setOpen('weather')}><CloudRain className="size-5" aria-hidden /></RailButton>
       </nav>
 
-      <div className="absolute top-28 right-3 flex flex-col gap-1 rounded-full bg-white/95 p-1.5 shadow-md">
+      <div className="dispatch-tools absolute top-28 right-3 flex flex-col gap-1 rounded-full bg-white/95 p-1.5 shadow-md">
         <FloatingPanelRoot>
           <FloatingPanelTrigger title="Map layers" className="size-10 justify-center rounded-full border-0 px-0">
             <Layers className="size-5" aria-label="Map layers" />
@@ -436,9 +450,9 @@ function Vehicle() {
         </button>
       </div>
 
-      <section className="absolute inset-x-0 bottom-0 mx-auto max-w-md space-y-2 p-3">
-        <Island tone={tone} text={text} />
+      <section className="absolute inset-x-0 bottom-0 mx-auto max-w-md space-y-2 p-3 dispatch-dock">
         <TripSheet
+          holdControl={holdControl}
           trip={trip}
           route={route}
           routeError={routeError}
@@ -450,26 +464,15 @@ function Vehicle() {
           onHospitalInfo={trip?.hospital_id ? () => showHospital(trip.hospital_id!) : undefined}
           patient={trip?.hospital_id ? patient : null}
         />
-        <div className="flex items-center justify-between gap-2 rounded-3xl bg-white p-3 shadow-lg">
-          <div className="w-20 text-center">
+        <div className="trip-glass flex items-center justify-between gap-2 p-3">
+          <div className="w-14 text-center sm:w-20">
             <p className="text-lg font-semibold tabular-nums"><CountUp to={mileage.m / 1000} decimals={1} duration={0.6} /></p>
             <p className="text-xs text-zinc-500">km today</p>
           </div>
-          {action ? (
-            <HoldButton
-              key={action.key}
-              variant={action.variant}
-              icon={action.icon}
-              completeLabel={action.done}
-              onHoldComplete={action.run}
-              className="h-14 flex-1 rounded-full text-base"
-            >
-              {action.label}
-            </HoldButton>
-          ) : (
-            <p className="flex-1 text-center text-sm text-zinc-500">Tap the map to set a destination</p>
+          {holdControl ?? (
+            <p className="flex-1 text-center text-sm text-zinc-500">Today’s drive</p>
           )}
-          <div className="w-20" aria-label={`Speed ${speed} kilometres per hour`}>
+          <div className="w-14 sm:w-20" aria-label={`Speed ${speed} kilometres per hour`}>
             <AnimatedCircularProgressBar
               value={Math.min(speed, 120)}
               max={120}
@@ -490,6 +493,7 @@ function Vehicle() {
         hospitals={hospitals}
         error={hospitalError}
         fromMap={fromMap}
+        origin={origin}
         offline={hospitalsOffline}
         estimate={estimate}
         needs={needs}

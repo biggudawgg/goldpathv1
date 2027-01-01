@@ -13,7 +13,7 @@ import type { Fix } from './track'
 // maplibre looks for its worker next to its own module file, which bundling moves: point it at the emitted asset
 maplibregl.setWorkerUrl(workerUrl)
 
-const STYLE = 'https://tiles.openfreemap.org/styles/liberty' // free OSM vector tiles, no key
+export const MAP_STYLE = 'https://tiles.openfreemap.org/styles/liberty' // free OSM vector tiles, no key
 const BENGALURU: [number, number] = [77.5946, 12.9716]
 const TRAFFIC_MIN_ZOOM = 12 // below this a viewport holds most of the city's 15k segments
 const LEVEL_COLOR = ['match', ['get', 'level'], 'green', '#22c55e', 'yellow', '#eab308', 'orange', '#f97316', 'red', '#ef4444', '#a1a1aa']
@@ -75,7 +75,7 @@ export function MapView({ fix, follow, onUserMove, route, destination, showTraff
   })
 
   useEffect(() => {
-    const m = new maplibregl.Map({ container: box.current!, style: STYLE, center: BENGALURU, zoom: 13, attributionControl: false })
+    const m = new maplibregl.Map({ container: box.current!, style: MAP_STYLE, center: BENGALURU, zoom: 13, attributionControl: false })
     m.addControl(new maplibregl.AttributionControl({ compact: true }), 'top-right') // bottom is covered by the trip panel
     map.current = m
     if (import.meta.env.DEV) (window as unknown as { __map: maplibregl.Map }).__map = m // dev only: browser tests find pins with it
@@ -148,7 +148,13 @@ export function MapView({ fix, follow, onUserMove, route, destination, showTraff
     const b = new maplibregl.LngLatBounds()
     for (const [lat, lon] of route.best.coords) b.extend([lon, lat])
     if (fix) b.extend([fix.lon, fix.lat])
-    if (!b.isEmpty()) m.fitBounds(b, { padding: { top: 130, bottom: 360, left: 70, right: 70 }, maxZoom: 16, duration: 600 })
+    if (!b.isEmpty()) {
+      const height = m.getContainer().clientHeight
+      m.fitBounds(b, {
+        padding: { top: Math.min(130, height * .22), bottom: Math.min(310, height * .52), left: 93, right: 82 },
+        maxZoom: 16, duration: 600,
+      })
+    }
   }, [ready, route, follow, fix])
 
   // routes
